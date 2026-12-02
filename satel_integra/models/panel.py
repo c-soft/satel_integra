@@ -102,7 +102,7 @@ class SatelPanelInfo:
         language_code = payload[12]
         if language_code not in DEVICE_NAME_ENCODING_BY_LANGUAGE_CODE:
             _LOGGER.warning(
-                "No verified device-name encoding for INTEGRA language code %s; "
+                "No device-name encoding mapping for INTEGRA language code %s; "
                 "using %s. If names display incorrectly, please report this at "
                 "https://github.com/c-soft/satel_integra/issues/new",
                 language_code,

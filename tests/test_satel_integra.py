@@ -995,6 +995,12 @@ async def test_read_temperatures_returns_expected_values(satel, side_effect, exp
         pytest.param(
             0, b"Za\xb3\xb9cz\x81", "Załącz\ufffd", id="polish-undefined-byte"
         ),
+        # Captured English name and synthetic samples for the locale defaults.
+        pytest.param(1, b"c\x9cur", "cœur", id="english"),
+        pytest.param(2, b"\xaa", "Є", id="ukrainian"),
+        pytest.param(14, b"\xe1", "α", id="greek"),
+        pytest.param(21, b"\xf0", "ğ", id="turkish"),
+        pytest.param(30, b"\xcb", "Ė", id="lithuanian"),
         pytest.param(200, b"Za\xb3\xb9cz", "Za³¹cz", id="unmapped"),
         pytest.param(None, b"Za\xb3\xb9cz", "Za³¹cz", id="no-panel-info"),
     ],
@@ -1160,6 +1166,22 @@ async def test_read_panel_info_returns_unknown_model_for_unknown_type(
     assert result.settings_stored_in_flash is False
     assert "Unknown INTEGRA panel type code: 99" in caplog.text
     assert "https://github.com/c-soft/satel_integra/issues/new" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_read_panel_info_accepts_universal_language_without_warning(
+    satel, mock_queue, caplog
+):
+    mock_queue.add_message.return_value = _typed_message(
+        SatelReadCommand.INTEGRA_VERSION,
+        bytearray([72]) + b"12120230221" + bytes([255, 0xFF]),
+    )
+
+    result = await satel.read_panel_info()
+
+    assert result is not None
+    assert result.language_code == 255
+    assert "language code 255" not in caplog.text
 
 
 @pytest.mark.asyncio

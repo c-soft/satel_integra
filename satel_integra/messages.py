@@ -123,13 +123,7 @@ def _decode_device_read_message(
         )
         return SatelReadMessage(cmd, msg_data)
 
-    spec = READ_DEVICE_NAME_SPECS[selector]
-    return SatelTextReadMessage(
-        cmd,
-        msg_data,
-        data_type=spec.data_type,
-        expected_data_lengths=spec.expected_data_lengths,
-    )
+    return SatelTextReadMessage(cmd, msg_data, spec=READ_DEVICE_NAME_SPECS[selector])
 
 
 def encode_user_code(code: str) -> bytearray:
@@ -346,6 +340,14 @@ class SatelTypedReadMessage[TData: SatelReadMessageData](SatelReadMessage):
         return self.data_type._from_payload(self.msg_data)
 
 
+@dataclass(frozen=True)
+class _TextPayloadSpec[TData: _TextReadMessageData]:
+    """Model and valid payload lengths for a text-bearing reply."""
+
+    data_type: type[TData]
+    expected_data_lengths: tuple[int, ...]
+
+
 class SatelTextReadMessage[TData: _TextReadMessageData](SatelTypedReadMessage[TData]):
     """Typed reply whose model can decode text in a panel-specific language."""
 
@@ -354,16 +356,16 @@ class SatelTextReadMessage[TData: _TextReadMessageData](SatelTypedReadMessage[TD
         cmd: SatelReadCommand,
         msg_data: bytearray,
         *,
-        data_type: type[TData],
-        expected_data_lengths: tuple[int, ...] | None = None,
+        spec: _TextPayloadSpec[TData],
         language_code: int | None = None,
     ) -> None:
         super().__init__(
             cmd,
             msg_data,
-            data_type=data_type,
-            expected_data_lengths=expected_data_lengths,
+            data_type=spec.data_type,
+            expected_data_lengths=spec.expected_data_lengths,
         )
+        self._spec = spec
         self._language_code = language_code
 
     def with_language(self, language_code: int) -> Self:
@@ -371,8 +373,7 @@ class SatelTextReadMessage[TData: _TextReadMessageData](SatelTypedReadMessage[TD
         return type(self)(
             self.cmd,
             self.msg_data.copy(),
-            data_type=self.data_type,
-            expected_data_lengths=self._expected_data_lengths,
+            spec=self._spec,
             language_code=language_code,
         )
 
@@ -384,24 +385,18 @@ class SatelTextReadMessage[TData: _TextReadMessageData](SatelTypedReadMessage[TD
         )
 
 
-@dataclass(frozen=True)
-class _DeviceNameSpec:
-    """Payload type and lengths for a supported 0xEE selector."""
-
-    data_type: type[SatelPartitionInfo] | type[SatelOutputInfo] | type[SatelZoneInfo]
-    expected_data_lengths: tuple[int, ...]
-
-
-READ_DEVICE_NAME_SPECS: dict[SatelDeviceSelector, _DeviceNameSpec] = {
-    SatelDeviceSelector.PARTITION_WITH_OBJECT_ASSIGNMENT: _DeviceNameSpec(
+READ_DEVICE_NAME_SPECS: dict[
+    SatelDeviceSelector, _TextPayloadSpec[_TextReadMessageData]
+] = {
+    SatelDeviceSelector.PARTITION_WITH_OBJECT_ASSIGNMENT: _TextPayloadSpec(
         data_type=SatelPartitionInfo,
         expected_data_lengths=(20,),
     ),
-    SatelDeviceSelector.OUTPUT: _DeviceNameSpec(
+    SatelDeviceSelector.OUTPUT: _TextPayloadSpec(
         data_type=SatelOutputInfo,
         expected_data_lengths=(19,),
     ),
-    SatelDeviceSelector.ZONE_WITH_PARTITION_ASSIGNMENT: _DeviceNameSpec(
+    SatelDeviceSelector.ZONE_WITH_PARTITION_ASSIGNMENT: _TextPayloadSpec(
         data_type=SatelZoneInfo,
         expected_data_lengths=(20,),
     ),

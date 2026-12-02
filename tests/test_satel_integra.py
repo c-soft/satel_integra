@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -986,6 +987,38 @@ async def test_read_temperatures_returns_expected_values(satel, side_effect, exp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language_code", "wire_name", "expected_name"),
+    [
+        # Captured Polish name from c-soft/satel_integra#103.
+        pytest.param(0, b"Za\xb3\xb9cz", "Załącz", id="polish"),
+        pytest.param(
+            0, b"Za\xb3\xb9cz\x81", "Załącz\ufffd", id="polish-undefined-byte"
+        ),
+        pytest.param(200, b"Za\xb3\xb9cz", "Za³¹cz", id="unmapped"),
+        pytest.param(None, b"Za\xb3\xb9cz", "Za³¹cz", id="no-panel-info"),
+    ],
+)
+async def test_device_name_uses_language_at_receipt(
+    satel, mock_connection, language_code, wire_name, expected_name
+):
+    if language_code is not None:
+        satel.state.configure_for_panel(
+            replace(_panel_info(0), language_code=language_code)
+        )
+    mock_connection.read_frame.return_value = _raw_frame(
+        bytearray([SatelReadCommand.READ_DEVICE_NAME, 0x05, 1, 1])
+        + wire_name.ljust(16)
+        + b"\x03"
+    )
+    response = await satel._read_data()
+    # Later discovery or a reset must not change the language of this reply.
+    satel.state.panel_info = _panel_info(0) if language_code is None else None
+    assert isinstance(response, SatelTypedReadMessage)
+    assert response.data.name == expected_name
+
+
+@pytest.mark.asyncio
 async def test_read_zone_info_returns_zone_info(satel, mock_queue):
     response = _typed_message(
         SatelReadCommand.READ_DEVICE_NAME,
@@ -1127,6 +1160,22 @@ async def test_read_panel_info_returns_unknown_model_for_unknown_type(
     assert result.settings_stored_in_flash is False
     assert "Unknown INTEGRA panel type code: 99" in caplog.text
     assert "https://github.com/c-soft/satel_integra/issues/new" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_read_panel_info_warns_for_unmapped_language(satel, mock_queue, caplog):
+    mock_queue.add_message.return_value = _typed_message(
+        SatelReadCommand.INTEGRA_VERSION,
+        bytearray([72]) + b"12120230221" + bytes([200, 0xFF]),
+    )
+
+    await satel.read_panel_info()
+
+    (warning,) = caplog.records
+    assert warning.levelno == logging.WARNING
+    assert "language code 200" in warning.getMessage()
+    assert "latin-1" in warning.getMessage()
+    assert "https://github.com/c-soft/satel_integra/issues/new" in warning.getMessage()
 
 
 @pytest.mark.asyncio

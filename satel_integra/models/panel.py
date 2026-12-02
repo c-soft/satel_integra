@@ -3,6 +3,7 @@
 import logging
 from dataclasses import dataclass
 
+from .device import DEFAULT_DEVICE_NAME_ENCODING, DEVICE_NAME_ENCODING_BY_LANGUAGE_CODE
 from .firmware import SatelFirmwareVersion
 
 _LOGGER = logging.getLogger(__name__)
@@ -98,10 +99,20 @@ class SatelPanelInfo:
                 type_code,
             )
 
+        language_code = payload[12]
+        if language_code not in DEVICE_NAME_ENCODING_BY_LANGUAGE_CODE:
+            _LOGGER.warning(
+                "No verified device-name encoding for INTEGRA language code %s; "
+                "using %s. If names display incorrectly, please report this at "
+                "https://github.com/c-soft/satel_integra/issues/new",
+                language_code,
+                DEFAULT_DEVICE_NAME_ENCODING,
+            )
+
         return cls(
             type_code=type_code,
             model=model,
             firmware=SatelFirmwareVersion._from_payload(payload[1:12]),
-            language_code=payload[12],
+            language_code=language_code,
             settings_stored_in_flash=payload[13] == 0xFF,
         )

@@ -5,10 +5,10 @@ from enum import Enum, unique
 
 DEFAULT_DEVICE_NAME_ENCODING = "latin-1"
 
-# INTEGRA protocol Appendix 5. Keep the existing codec for every language.
-DEVICE_NAME_ENCODING_BY_LANGUAGE_CODE = dict.fromkeys(
-    (*range(31), 255), DEFAULT_DEVICE_NAME_ENCODING
-)
+# Appendix 5 defines language IDs, not encodings. Keep the fallback unless verified.
+DEVICE_NAME_ENCODING_BY_LANGUAGE_CODE = {
+    0: "cp1250",  # PL: device-name bytes confirmed in c-soft/satel_integra#103.
+}
 
 
 @unique
@@ -36,4 +36,4 @@ class SatelDeviceInfo:
             encoding = DEVICE_NAME_ENCODING_BY_LANGUAGE_CODE.get(
                 language_code, encoding
             )
-        return payload[3:19].decode(encoding).rstrip("\x00 ").strip()
+        return payload[3:19].decode(encoding, errors="replace").rstrip("\x00 ").strip()

@@ -37,6 +37,7 @@ from satel_integra.messages import (
     SatelDeviceSelector,
     SatelReadMessage,
     SatelReadMessageData,
+    SatelTextReadMessage,
     SatelTypedReadMessage,
     SatelWriteMessage,
     encode_user_code,
@@ -736,10 +737,7 @@ class AsyncSatel:
                 [SatelDeviceSelector.ZONE_WITH_PARTITION_ASSIGNMENT, device_number]
             ),
         )
-        response_data = await self._send_data_and_wait(
-            msg,
-            SatelZoneInfo,
-        )
+        response_data = await self._send_data_and_wait(msg, SatelZoneInfo)
 
         if response_data is None:
             return None
@@ -763,10 +761,7 @@ class AsyncSatel:
                 [SatelDeviceSelector.PARTITION_WITH_OBJECT_ASSIGNMENT, partition_id]
             ),
         )
-        response_data = await self._send_data_and_wait(
-            msg,
-            SatelPartitionInfo,
-        )
+        response_data = await self._send_data_and_wait(msg, SatelPartitionInfo)
 
         if response_data is None:
             return None
@@ -786,10 +781,7 @@ class AsyncSatel:
             SatelReadCommand.READ_DEVICE_NAME,
             raw_data=bytearray([SatelDeviceSelector.OUTPUT, device_number]),
         )
-        response_data = await self._send_data_and_wait(
-            msg,
-            SatelOutputInfo,
-        )
+        response_data = await self._send_data_and_wait(msg, SatelOutputInfo)
 
         if response_data is None:
             return None
@@ -976,8 +968,12 @@ class AsyncSatel:
             if not data:
                 return None
 
-            msg = SatelReadMessage.decode_frame(data)
-            return msg
+            message = SatelReadMessage.decode_frame(data)
+            if isinstance(message, SatelTextReadMessage):
+                panel_info = self._state.panel_info
+                if panel_info is not None:
+                    return message.with_language(panel_info.language_code)
+            return message
 
         except Exception as e:
             _LOGGER.exception("Error reading data: %s", e)

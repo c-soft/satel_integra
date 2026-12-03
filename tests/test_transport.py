@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from satel_integra.const import FRAME_END
+from satel_integra.encryption import EncryptedCommunicationHandler
 from satel_integra.exceptions import SatelConnectFailedError
 from satel_integra.transport import SatelBaseTransport, SatelEncryptedTransport
 
@@ -215,6 +216,42 @@ async def test_close_success(mock_transport):
     assert not mock_transport.connected
     assert mock_transport._reader is None
     assert mock_transport._writer is None
+
+
+@pytest.mark.asyncio
+async def test_failed_tcp_connect_does_not_consume_sender_id(monkeypatch):
+    monkeypatch.setattr(EncryptedCommunicationHandler, "next_id_s", 0xFE)
+    monkeypatch.setattr(
+        SatelBaseTransport,
+        "connect",
+        AsyncMock(side_effect=SatelConnectFailedError("connection refused")),
+    )
+    transport = SatelEncryptedTransport("localhost", 1234, "some_key")
+
+    with pytest.raises(SatelConnectFailedError, match="connection refused"):
+        await transport.connect()
+
+    assert EncryptedCommunicationHandler.next_id_s == 0xFE
+
+
+@pytest.mark.asyncio
+async def test_encrypted_connect_failure_leaves_transport_disconnected(monkeypatch):
+    reader = AsyncMock(spec=asyncio.StreamReader)
+    writer = AsyncMock(spec=asyncio.StreamWriter)
+    writer.is_closing.return_value = False
+    monkeypatch.setattr(
+        asyncio, "open_connection", AsyncMock(return_value=(reader, writer))
+    )
+    transport = SatelEncryptedTransport(
+        "localhost", 1234, "non-ascii key: \N{EURO SIGN}"
+    )
+
+    with pytest.raises(UnicodeEncodeError):
+        await transport.connect()
+
+    assert not transport.connected
+    writer.close.assert_called_once_with()
+    writer.wait_closed.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

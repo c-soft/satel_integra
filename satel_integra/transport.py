@@ -160,8 +160,14 @@ class SatelEncryptedTransport(SatelBaseTransport):
         super().__init__(host, port)
 
     async def connect(self) -> None:
-        self._encryption_handler = EncryptedCommunicationHandler(self._integration_key)
         await super().connect()
+        try:
+            self._encryption_handler = EncryptedCommunicationHandler(
+                self._integration_key
+            )
+        except Exception:
+            await self.close()
+            raise
 
     async def _read_from_transport(self) -> bytes | None:
         """Read encrypted frame end decrypt it."""

@@ -102,12 +102,11 @@ class EncryptedCommunicationHandler:
 
     def __init__(self, integration_key: str):
         self._rolling_counter: int = 0
-        # There will be a new value of id_s for each instance . As there will be rather one client this doesn't
-        # have much use. However id_s value may show how many reconnections there where.
-        self._id_s: int = EncryptedCommunicationHandler.next_id_s
-        EncryptedCommunicationHandler.next_id_s += 1
-        self._id_r: int = 0
         self._satel_encryption = SatelEncryption(integration_key)
+        # The sender ID is a one-byte field, not a reconnect counter.
+        self._id_s: int = EncryptedCommunicationHandler.next_id_s & 0xFF
+        EncryptedCommunicationHandler.next_id_s = (self._id_s + 1) & 0xFF
+        self._id_r: int = 0
 
     def _prepare_header(self) -> bytes:
         header = (

@@ -57,6 +57,14 @@ class TestProtocol:
             assert communication_handler.prepare_pdu(b"")[2:4] == b"\xff\xff"
             assert communication_handler.prepare_pdu(b"")[2:4] == b"\x00\x00"
 
+    def test_id_s_wraps_between_sessions(self, monkeypatch):
+        monkeypatch.setattr(EncryptedCommunicationHandler, "next_id_s", 0xFF)
+        encryption = SatelEncryption("some_key")
+        for expected_id in (0xFF, 0x00, 0x01):
+            handler = EncryptedCommunicationHandler("some_key")
+            pdu = handler.prepare_pdu(b"some_message")
+            assert encryption.decrypt(pdu)[4] == expected_id
+
     def test_id_s(self):
         """Test verification of received ID_S.
 

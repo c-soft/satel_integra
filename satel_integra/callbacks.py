@@ -3,10 +3,15 @@
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from satel_integra.models import SatelEvent
 
 StateChangeCallback = Callable[[], None]
 AsyncStateChangeCallback = Callable[[], None | Awaitable[None]]
 UnsubscribeCallback = Callable[[], None]
+EventCallback = Callable[["SatelEvent"], None]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,3 +63,15 @@ class AsyncCallbackRegistry(_CallbackRegistry[AsyncStateChangeCallback]):
                     await result
             except Exception:
                 _LOGGER.exception("Error in state-change callback")
+
+
+class EventCallbackRegistry(_CallbackRegistry[EventCallback]):
+    """Manage synchronous subscriptions to new panel events."""
+
+    def notify(self, event: "SatelEvent") -> None:
+        """Pass the event to a snapshot of subscribers, isolating failures."""
+        for callback in tuple(self._callbacks.values()):
+            try:
+                callback(event)
+            except Exception:
+                _LOGGER.exception("Error in event callback")

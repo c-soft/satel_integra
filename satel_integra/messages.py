@@ -128,6 +128,13 @@ def _decode_device_read_message(
     return SatelTextReadMessage(cmd, msg_data, spec=READ_DEVICE_NAME_SPECS[selector])
 
 
+def _decode_event_text_message(
+    cmd: SatelReadCommand, msg_data: bytearray
+) -> "SatelReadMessage":
+    """Decode a 0x8F answer; its text is in the panel language."""
+    return SatelTextReadMessage(cmd, msg_data, spec=_EVENT_TEXT_SPEC)
+
+
 def encode_user_code(code: str) -> bytearray:
     """Encode a user code as the 8-byte, 0xF-padded protocol prefix."""
     return bytearray.fromhex(code.strip().ljust(16, "F"))
@@ -381,6 +388,12 @@ class SatelTextReadMessage[TData: _TextReadMessageData](SatelTypedReadMessage[TD
         )
 
 
+_EVENT_TEXT_SPEC = _TextPayloadSpec(
+    data_type=SatelEventText,
+    expected_data_lengths=(21, 51),
+)
+
+
 READ_DEVICE_NAME_SPECS: dict[
     SatelDeviceSelector, _TextPayloadSpec[_TextReadMessageData]
 ] = {
@@ -517,8 +530,7 @@ READ_COMMAND_SPECS: dict[SatelReadCommand, ReadCommandSpec] = {
     ),
     SatelReadCommand.READ_EVENT_TEXT: ReadCommandSpec(
         command=SatelReadCommand.READ_EVENT_TEXT,
-        data_type=SatelEventText,
-        expected_data_lengths=(21, 51),
+        decoder=_decode_event_text_message,
     ),
     SatelReadCommand.ZONE_TEMPERATURE: ReadCommandSpec(
         command=SatelReadCommand.ZONE_TEMPERATURE,

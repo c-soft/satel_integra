@@ -4,8 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import IntEnum, unique
 
-# Event texts are in the panel's language; Polish panels use Windows-1250.
-EVENT_TEXT_ENCODING = "cp1250"
+from .device import DEFAULT_DEVICE_NAME_ENCODING, DEVICE_NAME_ENCODING_BY_LANGUAGE_CODE
 
 # Description kinds (0x8F) whose PPPPP field is a partition. In other kinds the
 # same bits are e.g. a keypad (6, 30) or a telephone (14), or carry nothing (0).
@@ -87,12 +86,23 @@ class SatelEventText:
     text: str
 
     @classmethod
-    def _from_payload(cls, payload: bytes) -> "SatelEventText":
-        """Parse the long (51-byte) or short (21-byte) description answer."""
+    def _from_payload(
+        cls, payload: bytes, *, language_code: int | None = None
+    ) -> "SatelEventText":
+        """Parse the long (51-byte) or short (21-byte) description answer.
+
+        Event texts use the same code page as device names (verified on a
+        Polish panel in c-soft/satel_integra#103).
+        """
+        encoding = DEFAULT_DEVICE_NAME_ENCODING
+        if language_code is not None:
+            encoding = DEVICE_NAME_ENCODING_BY_LANGUAGE_CODE.get(
+                language_code, encoding
+            )
         long_text = bool(payload[0] & 0x80)
         return cls(
             kind=payload[2] if long_text else int.from_bytes(payload[3:5]),
-            text=payload[5:].decode(EVENT_TEXT_ENCODING).rstrip("\x00 ").strip(),
+            text=payload[5:].decode(encoding, errors="replace").rstrip("\x00 ").strip(),
         )
 
 

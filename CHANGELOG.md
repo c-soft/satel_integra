@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.8.0](https://github.com/c-soft/satel_integra/compare/1.7.1...1.8.0) - 2026-12-05
+
+### What’s Changed
+
+- #107 - Fix encrypted connections failing to restart after 256 reconnections (@Tommatheussen)
+- #105 - Add proper text decoding (@Tommatheussen)
+- #104 - Add panel clock reading and setting (@c-soft)
+- #102 - Add tamper alarm and tamper alarm memory states to zones (@c-soft)
+
 ## [1.7.1](https://github.com/c-soft/satel_integra/compare/1.7.0...1.7.1) - 2026-11-21
 
 ### What’s Changed
@@ -159,6 +168,7 @@ self.controller.monitor_status(
 
 
 
+
 ```
 ##### After
 
@@ -173,6 +183,7 @@ self.controller.register_callbacks(
 )
 
 await self.controller.start(enable_monitoring=True)
+
 
 
 

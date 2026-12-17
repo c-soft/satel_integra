@@ -79,7 +79,7 @@ Refer to the [licence file](LICENCE).
 - [x] Panel clock reading and setting
 - [ ] System faults (bad battery, AC trouble, other errors)
 - [ ] System info (panel information, firmware version etc)
-- [ ] Event monitoring
+- [x] Event log reading and monitoring
 
 ## Credits
 

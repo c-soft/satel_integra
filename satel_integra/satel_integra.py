@@ -10,6 +10,8 @@ from warnings import warn
 
 from satel_integra.callbacks import (
     AsyncStateChangeCallback,
+    EventCallback,
+    EventCallbackRegistry,
     StateChangeCallback,
     UnsubscribeCallback,
 )
@@ -45,6 +47,9 @@ from satel_integra.messages import (
 from satel_integra.models import (
     SatelCommandResult,
     SatelCommunicationModuleInfo,
+    SatelEvent,
+    SatelEventRecord,
+    SatelEventText,
     SatelOutputInfo,
     SatelPanelInfo,
     SatelPanelModel,
@@ -78,6 +83,20 @@ else:
 
 
 _LOGGER = logging.getLogger(__name__)
+
+# Upper bound for one read_events() call, so a long log cannot hold the
+# connection; control commands queue behind every event read.
+MAX_EVENTS_PER_READ = 100
+_NEWEST_EVENT = 0xFFFFFF
+
+# Event monitoring: the panel does not announce new events (0x7F has no bit for
+# them), so the newest index is polled on a timer and shortly after a partition
+# or system status change. A check with nothing new costs one 0x8C read.
+EVENT_POLL_INTERVAL = 60.0
+EVENT_TRIGGER_DELAY = 2.0
+# Events read in one check; each read is queued on its own, so control commands
+# wait behind at most one event read.
+MAX_NEW_EVENTS_PER_CYCLE = 20
 
 
 def _validate_user_code(code: str) -> None:
@@ -155,6 +174,14 @@ class AsyncSatel:
         self._output_changed_callback: Callable[[dict[int, int]], None] | None = None
 
         self._subscriptions = SatelSubscriptions()
+        self._event_texts: dict[tuple[int, bool], SatelEventText] = {}
+        self._event_callbacks = EventCallbackRegistry()
+        self._event_check_requested = asyncio.Event()
+        self._event_monitoring_started = False
+        # Index of the newest event already delivered; None with _event_baseline
+        # set means the log was empty.
+        self._event_baseline = False
+        self._last_event_index: int | None = None
         self._subscriptions.partitions.add(self._notify_alarm_status_changed)
         self._subscriptions.zone_violations.add(self._notify_zone_changed)
         self._subscriptions.outputs.add(self._notify_output_changed)
@@ -690,6 +717,156 @@ class AsyncSatel:
         msg = SatelWriteMessage(SatelReadCommand.RTC_AND_STATUS)
         status = await self._send_data_and_wait(msg, SatelRtcAndStatus)
         return status.panel_time if status is not None else None
+
+    async def read_event(
+        self, index: int | None = None, *, now: datetime | None = None
+    ) -> SatelEvent | None:
+        """Read one event: the newest, or the one before the given event index."""
+        record = await self._read_event_record(index)
+        if record is None or not record.present:
+            return None
+        return await self._describe_event(record, now)
+
+    async def _read_event_record(self, index: int | None) -> SatelEventRecord | None:
+        """Read one 0x8C record; None means the panel did not answer."""
+        msg = SatelWriteMessage(
+            SatelReadCommand.READ_EVENT,
+            raw_data=bytearray((_NEWEST_EVENT if index is None else index).to_bytes(3)),
+        )
+        return await self._send_data_and_wait(msg, SatelEventRecord)
+
+    async def _describe_event(
+        self, record: SatelEventRecord, now: datetime | None
+    ) -> SatelEvent:
+        """Add the time and the panel's description to a record."""
+        text = await self._read_event_text(record.code, record.restore)
+        return SatelEvent(
+            record=record,
+            timestamp=record.timestamp(now or datetime.now()),
+            text=text.text if text else f"event {record.code}",
+            kind=text.kind if text else 0,
+        )
+
+    async def read_events(
+        self,
+        count: int,
+        *,
+        stop_at_index: int | None = None,
+        now: datetime | None = None,
+    ) -> list[SatelEvent]:
+        """Read up to count events, newest first, stopping before a known index."""
+        if not 1 <= count <= MAX_EVENTS_PER_READ:
+            raise ValueError(f"count must be between 1 and {MAX_EVENTS_PER_READ}")
+
+        events: list[SatelEvent] = []
+        index: int | None = None
+        while len(events) < count:
+            event = await self.read_event(index, now=now)
+            if event is None or event.index == stop_at_index:
+                break
+            events.append(event)
+            index = event.index
+        return events
+
+    def add_event_callback(self, callback: EventCallback) -> UnsubscribeCallback:
+        """Subscribe to new panel events and return a function to unsubscribe.
+
+        Events arrive only after start_event_monitoring().
+        """
+        return self._event_callbacks.add(callback)
+
+    async def start_event_monitoring(
+        self,
+        *,
+        poll_interval: float = EVENT_POLL_INTERVAL,
+        trigger_delay: float = EVENT_TRIGGER_DELAY,
+    ) -> None:
+        """Deliver events logged from now on to add_event_callback subscribers.
+
+        Events already in the log are not delivered. New events are found on a
+        timer and trigger_delay after a partition or system status change, read
+        at most MAX_NEW_EVENTS_PER_CYCLE per check and delivered oldest first.
+        Events logged while the connection was down follow when it is back.
+        """
+        if self._event_monitoring_started:
+            return
+        self._event_monitoring_started = True
+        loop = asyncio.get_running_loop()
+
+        def request_check() -> None:
+            loop.call_later(trigger_delay, self._event_check_requested.set)
+
+        self._subscriptions.partitions.add(request_check)
+        self._subscriptions.system_status.add(request_check)
+        self._start_task(self._event_monitoring_loop(poll_interval))
+
+    async def _event_monitoring_loop(self, poll_interval: float) -> None:
+        """Check for new events on request or every poll_interval."""
+        while True:
+            if self.connected:
+                try:
+                    await self._poll_new_events()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _LOGGER.exception("Reading new panel events failed")
+            try:
+                await asyncio.wait_for(
+                    self._event_check_requested.wait(), poll_interval
+                )
+            except TimeoutError:
+                pass
+            self._event_check_requested.clear()
+
+    async def _poll_new_events(self) -> None:
+        """Deliver events newer than the last delivered one, oldest first."""
+        newest = await self._read_event_record(None)
+        if newest is None:
+            return
+        if not self._event_baseline:
+            self._event_baseline = True
+            self._last_event_index = newest.index if newest.present else None
+            return
+        if not newest.present or newest.index == self._last_event_index:
+            return
+
+        records = [newest]
+        while True:
+            if len(records) == MAX_NEW_EVENTS_PER_CYCLE:
+                _LOGGER.warning(
+                    "More than %s new panel events; older new events were skipped",
+                    MAX_NEW_EVENTS_PER_CYCLE,
+                )
+                break
+            record = await self._read_event_record(records[-1].index)
+            if record is None:
+                # Retry the whole check later rather than leave a gap.
+                return
+            if not record.present or record.index == self._last_event_index:
+                break
+            records.append(record)
+
+        now = datetime.now()
+        events = [await self._describe_event(record, now) for record in records]
+        self._last_event_index = newest.index
+        for event in reversed(events):
+            self._event_callbacks.notify(event)
+
+    async def _read_event_text(self, code: int, restore: bool) -> SatelEventText | None:
+        """Read the long event description once per code and restore flag."""
+        key = (code, restore)
+        if key not in self._event_texts:
+            # Bit 15: long description; bits 10..0: R, CC, cccccccc as in 0x8C.
+            request = 0x8000 | (0x0400 if restore else 0) | code
+            msg = SatelWriteMessage(
+                SatelReadCommand.READ_EVENT_TEXT,
+                raw_data=bytearray(request.to_bytes(2)),
+            )
+            text = await self._send_data_and_wait(msg, SatelEventText)
+            if text is None:
+                return None
+            self._event_texts[key] = text
+        return self._event_texts[key]
 
     async def read_temperature(self, zone_id: int) -> float | None:
         """Read the temperature for a single zone sensor."""

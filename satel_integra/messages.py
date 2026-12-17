@@ -27,6 +27,8 @@ from satel_integra.models import (
     SatelBitmaskData,
     SatelCommandResult,
     SatelCommunicationModuleInfo,
+    SatelEventRecord,
+    SatelEventText,
     SatelOutputInfo,
     SatelPanelInfo,
     SatelPartitionInfo,
@@ -124,6 +126,13 @@ def _decode_device_read_message(
         return SatelReadMessage(cmd, msg_data)
 
     return SatelTextReadMessage(cmd, msg_data, spec=READ_DEVICE_NAME_SPECS[selector])
+
+
+def _decode_event_text_message(
+    cmd: SatelReadCommand, msg_data: bytearray
+) -> "SatelReadMessage":
+    """Decode a 0x8F answer; its text is in the panel language."""
+    return SatelTextReadMessage(cmd, msg_data, spec=_EVENT_TEXT_SPEC)
 
 
 def encode_user_code(code: str) -> bytearray:
@@ -281,12 +290,6 @@ class SatelReadMessage(SatelBaseMessage[SatelReadCommand]):
         if spec is not None:
             return spec.construct(cmd, bytearray(data))
 
-        if cmd is SatelReadCommand.READ_EVENT:
-            _LOGGER.debug(
-                "Received event message; event decoding is not implemented: %s",
-                data.hex(),
-            )
-
         return SatelReadMessage(cmd, bytearray(data))
 
     def get_active_bits(self, expected_length: int) -> list[int]:
@@ -383,6 +386,12 @@ class SatelTextReadMessage[TData: _TextReadMessageData](SatelTypedReadMessage[TD
         return self.data_type._from_payload(
             bytes(self.msg_data), language_code=self._language_code
         )
+
+
+_EVENT_TEXT_SPEC = _TextPayloadSpec(
+    data_type=SatelEventText,
+    expected_data_lengths=(21, 51),
+)
 
 
 READ_DEVICE_NAME_SPECS: dict[
@@ -513,6 +522,15 @@ READ_COMMAND_SPECS: dict[SatelReadCommand, ReadCommandSpec] = {
         command=SatelReadCommand.MODULE_VERSION,
         data_type=SatelCommunicationModuleInfo,
         expected_data_lengths=(12,),
+    ),
+    SatelReadCommand.READ_EVENT: ReadCommandSpec(
+        command=SatelReadCommand.READ_EVENT,
+        data_type=SatelEventRecord,
+        expected_data_lengths=(14,),
+    ),
+    SatelReadCommand.READ_EVENT_TEXT: ReadCommandSpec(
+        command=SatelReadCommand.READ_EVENT_TEXT,
+        decoder=_decode_event_text_message,
     ),
     SatelReadCommand.ZONE_TEMPERATURE: ReadCommandSpec(
         command=SatelReadCommand.ZONE_TEMPERATURE,

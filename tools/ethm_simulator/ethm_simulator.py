@@ -134,6 +134,9 @@ class Faults:
     output_delay_s: float = (
         0.0  # delay between 0xEF and the output change (and the 0x17 report)
     )
+    no_monitoring_mode: bool = (
+        False  # 0x7F +12/14 bytes is not answered, as an ETHM-1 on INTEGRA v1.10
+    )
 
 
 @dataclass
@@ -152,6 +155,12 @@ _MASK = [
 # read commands we support and their payload (zones and outputs in the 32-byte format - module with bit 0 in 0x7C)
 _READS = {
     0x00: lambda s: mask(s.violated, _MASK[0]),
+    0x01: lambda s: mask(set(), _MASK[0]),
+    0x02: lambda s: mask(set(), _MASK[0]),
+    0x03: lambda s: mask(set(), _MASK[0]),
+    0x04: lambda s: mask(set(), _MASK[0]),
+    0x05: lambda s: mask(set(), _MASK[0]),
+    0x06: lambda s: mask(set(), _MASK[0]),
     0x09: lambda s: mask(s.armed, 4),
     0x0A: lambda s: mask(s.armed, 4),
     0x0B: lambda s: mask(set(), 4),
@@ -162,6 +171,7 @@ _READS = {
     0x13: lambda s: mask(s.alarm, 4),
     0x14: lambda s: mask(set(), 4),
     0x17: lambda s: mask(s.outputs, _MASK[0]),
+    0x1B: lambda s: bytes(47),
     0x2A: lambda s: mask(set(), 4),
 }
 
@@ -180,6 +190,9 @@ class EthmSimulator:
         self._autonomous: set[int] = (
             set()
         )  # commands sent autonomously after a change (0x7F +12)
+        self._new_data: set[int] = (
+            set()
+        )  # commands with a change not read yet, listed by 0x7F without data
         self._silences = 0
 
     # -- server lifetime --
@@ -229,6 +242,7 @@ class EthmSimulator:
 
     def _after_change(self, cmd: int) -> None:
         _MASK[0] = self.faults.mask_bytes
+        self._new_data.add(cmd)
         if cmd in self._autonomous and self._client and not self.faults.panel_asleep:
             self._send(cmd, _READS[cmd](self.state))
 
@@ -288,6 +302,8 @@ class EthmSimulator:
         ):
             self._silences += 1
             return
+        if cmd == 0x7F and len(data) in (12, 14) and a.no_monitoring_mode:
+            return
         if cmd == 0x7F and len(data) in (12, 14):
             # enable autonomous mode (description: "0x7F +12 bytes ... initially all commands specified ... will be sent")
             half = len(data) // 2
@@ -299,9 +315,11 @@ class EthmSimulator:
                 self._send(c, _READS[c](self.state))
             return
         if cmd == 0x7F:
-            self._send(0x7F, bytes(5 + len(data)))
+            # list of new data: bit n (from 1) = new data for command n - 1
+            self._send(0x7F, mask({c + 1 for c in self._new_data}, 5 + len(data)))
             return
         if cmd in _READS:
+            self._new_data.discard(cmd)
             self._send(cmd, _READS[cmd](self.state))
             return
         if cmd == 0x1A:

@@ -298,6 +298,7 @@ def test_decode_frame_uses_read_command_specs(spec) -> None:
         SatelReadCommand.MODULE_VERSION: bytearray(b"12320120527")
         + bytearray([0b0000_0111]),
         SatelReadCommand.ZONE_TEMPERATURE: bytearray([0x01, 0x00, 0x96]),
+        SatelReadCommand.NEW_DATA: bytearray(5),
         SatelReadCommand.READ_EVENT: bytearray(14),
         SatelReadCommand.READ_EVENT_TEXT: bytearray([0x80, 0x01, 0x02, 0x00, 0x00])
         + bytearray(46),

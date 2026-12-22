@@ -523,6 +523,11 @@ READ_COMMAND_SPECS: dict[SatelReadCommand, ReadCommandSpec] = {
         data_type=SatelCommunicationModuleInfo,
         expected_data_lengths=(12,),
     ),
+    # 5 bytes on INT-RS / ETHM-1 v1.x, longer on newer modules: no fixed length.
+    SatelReadCommand.NEW_DATA: ReadCommandSpec(
+        command=SatelReadCommand.NEW_DATA,
+        data_type=SatelBitmaskData,
+    ),
     SatelReadCommand.READ_EVENT: ReadCommandSpec(
         command=SatelReadCommand.READ_EVENT,
         data_type=SatelEventRecord,

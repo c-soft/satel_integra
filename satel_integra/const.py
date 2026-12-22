@@ -9,6 +9,9 @@ FRAME_SPECIAL_BYTES_REPLACEMENT = bytes([0xFE, 0xF0])
 TCP_CONNECT_TIMEOUT = 10
 
 MESSAGE_RESPONSE_TIMEOUT = 5
+# An ETHM-1 answers "Busy!" to a client that reconnects right after a disconnect,
+# before it has released the previous session (measured: free again after 50 ms).
+BUSY_RETRY_DELAY = 0.5
 # Time to collect commands issued together (e.g. a group of outputs) into one frame
 COMMAND_GROUPING_DELAY = 0.05
 KEEPALIVE_INTERVAL = 15

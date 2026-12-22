@@ -192,7 +192,8 @@ async def test_connect_config_failure_raises(mock_connection, mock_transport):
 
 
 @pytest.mark.asyncio
-async def test_connect_device_busy_raises(mock_connection, mock_transport):
+async def test_connect_device_busy_raises(mock_connection, mock_transport, monkeypatch):
+    monkeypatch.setattr("satel_integra.connection.BUSY_RETRY_DELAY", 0)
     mock_transport.read_initial_data.return_value = b"Busy!\r\n"
 
     with pytest.raises(
@@ -202,11 +203,27 @@ async def test_connect_device_busy_raises(mock_connection, mock_transport):
         await mock_connection.connect()
 
     assert mock_connection.stopped is False
-    mock_transport.connect.assert_awaited_once()
-    mock_transport.close.assert_awaited_once()
+    assert mock_transport.connect.await_count == 2
+    assert mock_transport.close.await_count == 2
     mock_transport.send_frame.assert_not_awaited()
     mock_transport.read_frame.assert_not_awaited()
-    mock_transport.read_initial_data.assert_awaited_once()
+    assert mock_transport.read_initial_data.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_connect_retries_once_when_device_busy(
+    mock_connection, mock_transport, monkeypatch
+):
+    sleep = AsyncMock()
+    monkeypatch.setattr("satel_integra.connection.asyncio.sleep", sleep)
+    mock_transport.read_initial_data.side_effect = [b"Busy!\r\n", b""]
+    mock_connection._verify_protocol = AsyncMock()
+
+    await mock_connection.connect()
+
+    assert mock_connection.connected
+    sleep.assert_awaited_once_with(0.5)
+    assert mock_transport.connect.await_count == 2
 
 
 @pytest.mark.asyncio

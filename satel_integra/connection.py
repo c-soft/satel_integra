@@ -9,7 +9,7 @@ from satel_integra.callbacks import (
     UnsubscribeCallback,
 )
 from satel_integra.commands import SatelReadCommand
-from satel_integra.const import MESSAGE_RESPONSE_TIMEOUT
+from satel_integra.const import BUSY_RETRY_DELAY, MESSAGE_RESPONSE_TIMEOUT
 from satel_integra.exceptions import (
     SatelConnectFailedError,
     SatelConnectionInitializationError,
@@ -200,17 +200,24 @@ class SatelConnection:
             ready_event.set()
 
     async def connect(self, verify_connection: bool = True) -> None:
-        """Establish TCP connection with a single attempt (no retries).
+        """Establish TCP connection without automatic reconnection.
 
-        Acquires lock internally. Suitable for setup validation where a single
-        connection failure should not trigger automatic retries.
+        Acquires lock internally. Suitable for setup validation where a
+        connection failure should not trigger automatic retries. Only a busy
+        panel is tried once more after BUSY_RETRY_DELAY, as the module may not
+        have released the previous session yet.
         """
         async with self._connection_lock:
             if self.stopped:
                 raise SatelConnectionStoppedError("Connection is stopped")
             if self.connected:
                 return
-            await self._connect(verify_connection=verify_connection)
+            try:
+                await self._connect(verify_connection=verify_connection)
+            except SatelPanelBusyError:
+                _LOGGER.debug("Panel busy, retrying in %s s", BUSY_RETRY_DELAY)
+                await asyncio.sleep(BUSY_RETRY_DELAY)
+                await self._connect(verify_connection=verify_connection)
 
     async def read_frame(self) -> bytes | None:
         """Read a raw frame from the panel."""

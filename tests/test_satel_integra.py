@@ -32,7 +32,7 @@ from satel_integra.models import (
     SatelRtcAndStatus,
     SatelZoneInfo,
 )
-from satel_integra.satel_integra import AlarmState, AsyncSatel
+from satel_integra.satel_integra import MONITORED_COMMANDS, AlarmState, AsyncSatel
 from satel_integra.state import SatelState
 from satel_integra.utils import checksum
 
@@ -276,6 +276,173 @@ async def test_start_monitoring_unexpected_response(satel, mock_queue):
         match="Monitoring startup did not receive a successful acknowledgement",
     ):
         await satel.start_monitoring()
+
+
+def _new_data_message(*commands: int) -> SatelTypedReadMessage:
+    payload = bytearray(5)
+    for command in commands:
+        payload[command // 8] |= 1 << (command % 8)
+    return _typed_message(SatelReadCommand.NEW_DATA, payload)
+
+
+def _answer_new_data_only(*commands: SatelReadCommand):
+    """Queue side effect: monitoring mode unanswered, new data answered."""
+
+    async def add_message(msg, wait_for_result=False):
+        if msg.cmd is SatelReadCommand.NEW_DATA:
+            return _new_data_message(*commands)
+        return None
+
+    return add_message
+
+
+@pytest.mark.asyncio
+async def test_start_monitoring_falls_back_to_polling(satel, mock_queue, monkeypatch):
+    started = []
+    monkeypatch.setattr(satel, "_start_task", lambda coro: started.append(coro))
+    mock_queue.add_message.side_effect = _answer_new_data_only()
+
+    await satel.start_monitoring()
+
+    sent = [call.args[0].cmd for call in mock_queue.add_message.await_args_list]
+    assert sent == [SatelWriteCommand.START_MONITORING, SatelReadCommand.NEW_DATA]
+    assert satel.monitoring_ready is True
+    assert satel._monitoring_mode_supported is False
+    assert satel._polling_generation == 1
+    assert len(started) == 1
+    started[0].close()
+
+
+@pytest.mark.asyncio
+async def test_start_monitoring_polls_without_monitoring_request_once_unsupported(
+    satel, mock_queue, mock_connection, monkeypatch
+):
+    started = []
+    monkeypatch.setattr(satel, "_start_task", lambda coro: started.append(coro))
+    mock_queue.add_message.side_effect = _answer_new_data_only()
+    await satel.start_monitoring()
+    mock_queue.add_message.reset_mock()
+
+    mock_connection.generation = 2
+    await satel.start_monitoring()
+
+    sent = [call.args[0].cmd for call in mock_queue.add_message.await_args_list]
+    assert sent == [SatelReadCommand.NEW_DATA]
+    assert satel._polling_generation == 2
+    for coro in started:
+        coro.close()
+
+
+@pytest.mark.asyncio
+async def test_start_monitoring_does_not_poll_after_monitoring_mode_was_acknowledged(
+    satel, mock_queue, mock_connection
+):
+    mock_queue.add_message.return_value = _make_result_message(SatelResultCode.OK)
+    await satel.start_monitoring()
+    assert satel._monitoring_mode_supported is True
+
+    mock_connection.generation = 2
+    mock_queue.add_message.return_value = None
+    mock_queue.add_message.side_effect = _answer_new_data_only()
+
+    with pytest.raises(
+        SatelMonitoringStartError, match="No response to monitoring request"
+    ):
+        await satel.start_monitoring()
+    assert satel._polling_generation == -1
+
+
+@pytest.mark.asyncio
+async def test_start_monitoring_on_polled_connection_reads_every_state(
+    satel, mock_queue, monkeypatch
+):
+    monkeypatch.setattr(satel, "_start_task", lambda coro: coro.close())
+    mock_queue.add_message.side_effect = _answer_new_data_only()
+    await satel.start_monitoring()
+    satel._poll_pending.clear()
+    satel._poll_unanswered = {SatelReadCommand.TROUBLES_PART_1}
+    mock_queue.add_message.reset_mock()
+
+    await satel.start_monitoring()
+
+    mock_queue.add_message.assert_not_awaited()
+    assert satel._poll_pending == set(MONITORED_COMMANDS) - {
+        SatelReadCommand.TROUBLES_PART_1
+    }
+
+
+@pytest.mark.asyncio
+async def test_polling_loop_reads_changed_commands(
+    satel, mock_queue, mock_connection, monkeypatch
+):
+    sent: list[SatelReadCommand] = []
+
+    async def add_message(msg, wait_for_result=False):
+        sent.append(msg.cmd)
+        if msg.cmd is SatelReadCommand.NEW_DATA:
+            if sent.count(SatelReadCommand.NEW_DATA) == 1:
+                # 0x07 (zones "no violation" trouble) is not monitored.
+                return _new_data_message(
+                    SatelReadCommand.OUTPUTS_STATE,
+                    SatelReadCommand.ZONES_VIOLATED,
+                    0x07,
+                )
+            mock_connection.generation = 2  # end the loop
+            return _new_data_message()
+        return SatelReadMessage(msg.cmd, bytearray(16))
+
+    mock_queue.add_message.side_effect = add_message
+    monkeypatch.setattr("satel_integra.satel_integra.asyncio.sleep", AsyncMock())
+    satel._polling_generation = 1
+    satel._monitoring_generation = 1
+
+    await satel._polling_loop(1)
+
+    assert sent == [
+        SatelReadCommand.NEW_DATA,
+        SatelReadCommand.ZONES_VIOLATED,
+        SatelReadCommand.OUTPUTS_STATE,
+        SatelReadCommand.NEW_DATA,
+    ]
+    assert satel._polling_generation == -1
+    assert satel._monitoring_generation == -1
+
+
+@pytest.mark.asyncio
+async def test_polling_loop_stops_requesting_unanswered_command(
+    satel, mock_queue, mock_connection, monkeypatch, caplog
+):
+    sent: list[SatelReadCommand] = []
+
+    async def add_message(msg, wait_for_result=False):
+        sent.append(msg.cmd)
+        if msg.cmd is SatelReadCommand.NEW_DATA:
+            if sent.count(SatelReadCommand.NEW_DATA) == 3:
+                mock_connection.generation = 2
+            return _new_data_message(SatelReadCommand.TROUBLES_PART_1)
+        return None
+
+    mock_queue.add_message.side_effect = add_message
+    monkeypatch.setattr("satel_integra.satel_integra.asyncio.sleep", AsyncMock())
+    satel._polling_generation = 1
+
+    await satel._polling_loop(1)
+
+    assert sent.count(SatelReadCommand.TROUBLES_PART_1) == 1
+    assert "it is not polled on this connection" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_polling_loop_marks_connection_lost_without_answer(
+    satel, mock_queue, mock_connection
+):
+    mock_queue.add_message.return_value = None
+    satel._polling_generation = 1
+
+    await satel._polling_loop(1)
+
+    mock_connection.disconnect.assert_awaited_once()
+    assert satel._polling_generation == -1
 
 
 def test_legacy_zone_callback(satel):

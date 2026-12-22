@@ -16,5 +16,9 @@ KEEPALIVE_INTERVAL = 15
 # protocol the module then re-sends the state of all monitored commands.
 MONITORING_REFRESH_INTERVAL = 300
 
+# Interval between 0x7F new data requests when the module does not support
+# monitoring mode (ETHM-1 on older INTEGRA firmware) and states are polled.
+POLLING_INTERVAL = 0.1
+
 # A queued control command (arm, disarm, outputs) older than this is not sent.
 CONTROL_COMMAND_TTL = 3

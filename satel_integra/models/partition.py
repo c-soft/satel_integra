@@ -17,10 +17,12 @@ class SatelPartitionInfo(SatelDeviceInfo):
     def _from_payload(
         cls, payload: bytes, *, language_code: int | None = None
     ) -> "SatelPartitionInfo":
-        """Parse a 0xEE partition payload with object assignment."""
+        """Parse a 0xEE partition payload, with or without object assignment."""
         return cls(
             device_number=payload[1],
             name=cls._decode_name(payload, language_code),
             type_code=payload[2],
-            object_assignment=payload[19] if payload[19] else None,
+            object_assignment=payload[19]
+            if len(payload) > 19 and payload[19]
+            else None,
         )

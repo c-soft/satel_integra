@@ -197,7 +197,10 @@ class SatelWriteMessage(SatelBaseMessage[SatelOutboundCommand]):
         if self._partitions:
             msg_data += encode_bitmask_le(sorted(self._partitions), 4)
         if self._zones_or_outputs:
-            msg_data += encode_bitmask_le(sorted(self._zones_or_outputs), 32)
+            # 16 bytes cover devices 1-128; only INTEGRA 256 Plus needs 32, and
+            # older panels (INTEGRA 32 v1.10) do not answer a 32-byte mask.
+            mask_length = 16 if max(self._zones_or_outputs) <= 128 else 32
+            msg_data += encode_bitmask_le(sorted(self._zones_or_outputs), mask_length)
         return msg_data
 
     def can_merge(self, other: "SatelWriteMessage") -> bool:

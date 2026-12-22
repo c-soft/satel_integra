@@ -102,6 +102,7 @@ class ReadCommandSpec:
 class SatelDeviceSelector(IntEnum):
     """Raw 0xEE device selectors used on the wire."""
 
+    PARTITION = 0x00
     OUTPUT = 0x04
     ZONE_WITH_PARTITION_ASSIGNMENT = 0x05
     PARTITION_WITH_OBJECT_ASSIGNMENT = 0x10
@@ -400,6 +401,10 @@ READ_DEVICE_NAME_SPECS: dict[
     SatelDeviceSelector.PARTITION_WITH_OBJECT_ASSIGNMENT: _TextPayloadSpec(
         data_type=SatelPartitionInfo,
         expected_data_lengths=(20,),
+    ),
+    SatelDeviceSelector.PARTITION: _TextPayloadSpec(
+        data_type=SatelPartitionInfo,
+        expected_data_lengths=(19,),
     ),
     SatelDeviceSelector.OUTPUT: _TextPayloadSpec(
         data_type=SatelOutputInfo,

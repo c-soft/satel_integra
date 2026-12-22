@@ -475,6 +475,31 @@ def test_rtc_and_status_invalid_length(length):
         )
 
 
+@pytest.mark.parametrize(
+    ("outputs", "mask_length"),
+    [([1], 16), ([25, 128], 16), ([129], 32), ([1, 256], 32)],
+)
+def test_write_message_output_mask_length(outputs, mask_length):
+    msg = SatelWriteMessage(
+        SatelWriteCommand.OUTPUTS_ON, code="1234", zones_or_outputs=outputs
+    )
+
+    assert len(msg.msg_data) == 8 + mask_length
+
+
+def test_write_message_merge_grows_output_mask():
+    msg = SatelWriteMessage(
+        SatelWriteCommand.OUTPUTS_ON, code="1234", zones_or_outputs=[1]
+    )
+    msg.merge(
+        SatelWriteMessage(
+            SatelWriteCommand.OUTPUTS_ON, code="1234", zones_or_outputs=[200]
+        )
+    )
+
+    assert len(msg.msg_data) == 8 + 32
+
+
 def test_write_message_merge_outputs():
     msg = SatelWriteMessage(
         SatelWriteCommand.OUTPUTS_ON, code="1234", zones_or_outputs=[1]

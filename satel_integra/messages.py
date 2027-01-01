@@ -266,6 +266,13 @@ class SatelReadMessage(SatelBaseMessage[SatelReadCommand]):
         output = data[2:-2].replace(
             FRAME_SPECIAL_BYTES_REPLACEMENT, FRAME_SPECIAL_BYTES
         )
+
+        if len(output) < 3:  # One command byte and two checksum bytes.
+            _LOGGER.error("Bad length: %s", data.hex())
+            raise ValueError(
+                f"Frame too short: expected at least 3 body bytes, got {len(output)}"
+            )
+
         calc_sum = checksum(output[:-2])
         received_sum = (output[-2] << 8) | output[-1]
 

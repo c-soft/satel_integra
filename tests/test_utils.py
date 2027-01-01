@@ -87,6 +87,12 @@ def test_bitmask_bytes_encoding(
     assert result == expected
 
 
+@pytest.mark.parametrize("position", [-1, 0, 33])
+def test_encode_bitmask_le_rejects_out_of_range_position(position: int) -> None:
+    with pytest.raises(IndexError, match=f"Position {position} out of bounds"):
+        encode_bitmask_le([position], 4)
+
+
 @pytest.mark.parametrize("expected, data, length", test_frames)
 def test_bitmask_bytes_decoding(
     expected: list[int],

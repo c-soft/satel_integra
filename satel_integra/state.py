@@ -3,7 +3,12 @@
 from dataclasses import dataclass, field
 from enum import Enum, unique
 
-from satel_integra.models import SatelPanelInfo, SatelRtcAndStatus, SatelSystemTroubles
+from satel_integra.models import (
+    SatelCommunicationModuleInfo,
+    SatelPanelInfo,
+    SatelRtcAndStatus,
+    SatelSystemTroubles,
+)
 
 _MAX_ZONES = 256
 _MAX_OUTPUTS = 256
@@ -64,6 +69,7 @@ class SatelState:
     system_status: SatelRtcAndStatus | None = None
     system_troubles: SatelSystemTroubles | None = None
     panel_info: SatelPanelInfo | None = None
+    communication_module_info: SatelCommunicationModuleInfo | None = None
 
     def configure_for_panel(self, panel_info: SatelPanelInfo) -> None:
         """Store panel information and size device state for a known model."""

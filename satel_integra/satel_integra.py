@@ -170,6 +170,9 @@ class AsyncSatel:
         self._alarm_status_callback: Callable[[], None] | None = None
         # Connection generation on which monitoring was acknowledged (-1 = none).
         self._monitoring_generation = -1
+        # Whether the panel answers 0xEE partition reads with object assignment
+        # (None = not known yet).
+        self._partition_object_assignment_supported: bool | None = None
         self._zone_changed_callback: Callable[[dict[int, int]], None] | None = None
         self._output_changed_callback: Callable[[dict[int, int]], None] | None = None
 
@@ -932,16 +935,33 @@ class AsyncSatel:
         if not 1 <= partition_id <= 32:
             raise ValueError("partition_id must be between 1 and 32")
 
-        msg = SatelWriteMessage(
-            SatelReadCommand.READ_DEVICE_NAME,
-            raw_data=bytearray(
-                [SatelDeviceSelector.PARTITION_WITH_OBJECT_ASSIGNMENT, partition_id]
-            ),
-        )
-        response_data = await self._send_data_and_wait(msg, SatelPartitionInfo)
+        response_data: SatelPartitionInfo | None = None
+        if self._partition_object_assignment_supported is not False:
+            try:
+                response_data = await self._read_partition_info(
+                    SatelDeviceSelector.PARTITION_WITH_OBJECT_ASSIGNMENT, partition_id
+                )
+            except SatelCommandRejectedError as err:
+                # Older panels (INTEGRA v1.10) reject this selector with the
+                # generic 0x08 result but answer the plain partition selector.
+                if (
+                    self._partition_object_assignment_supported
+                    or err.result.code != SatelResultCode.OTHER_ERROR
+                ):
+                    raise
+            else:
+                if response_data is None:
+                    return None
+                self._partition_object_assignment_supported = True
 
         if response_data is None:
-            return None
+            response_data = await self._read_partition_info(
+                SatelDeviceSelector.PARTITION, partition_id
+            )
+            if response_data is None:
+                return None
+            self._partition_object_assignment_supported = False
+
         if response_data.device_number != partition_id:
             err = (
                 "Partition info response partition mismatch: "
@@ -950,6 +970,16 @@ class AsyncSatel:
             raise ValueError(err)
 
         return response_data
+
+    async def _read_partition_info(
+        self, selector: SatelDeviceSelector, partition_id: int
+    ) -> SatelPartitionInfo | None:
+        """Read partition metadata with the given 0xEE device selector."""
+        msg = SatelWriteMessage(
+            SatelReadCommand.READ_DEVICE_NAME,
+            raw_data=bytearray([selector, partition_id]),
+        )
+        return await self._send_data_and_wait(msg, SatelPartitionInfo)
 
     async def read_output_info(self, output_id: int) -> SatelOutputInfo | None:
         """Read metadata for a single output."""

@@ -67,6 +67,17 @@ def test_partition_info_from_payload(
     assert partition_info.object_assignment == expected_object_assignment
 
 
+def test_partition_info_from_payload_without_object_assignment() -> None:
+    payload = bytearray([0x00, 0x07, 0x00]) + bytearray(b"TAG KEYPAD      ")
+
+    partition_info = SatelPartitionInfo._from_payload(payload)
+
+    assert partition_info.device_number == 7
+    assert partition_info.name == "TAG KEYPAD"
+    assert partition_info.type_code == 0
+    assert partition_info.object_assignment is None
+
+
 @pytest.mark.parametrize(
     (
         "zone_byte",

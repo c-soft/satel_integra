@@ -1122,6 +1122,96 @@ async def test_read_output_info_encodes_output_256_as_zero(satel, mock_queue):
     assert sent_msg.msg_data == bytearray([0x04, 0x00])
 
 
+def _legacy_partition_message(partition_id: int, name: bytes) -> SatelTypedReadMessage:
+    return _typed_message(
+        SatelReadCommand.READ_DEVICE_NAME,
+        bytearray([0x00, partition_id, 0x00]) + bytearray(name),
+    )
+
+
+@pytest.mark.asyncio
+async def test_read_partition_info_falls_back_to_plain_partition_selector(
+    satel, mock_queue
+):
+    mock_queue.add_message.side_effect = [
+        _make_result_message(SatelResultCode.OTHER_ERROR),
+        _legacy_partition_message(1, b"REZ OUVERTURES  "),
+    ]
+
+    result = await satel.read_partition_info(1)
+
+    assert result == SatelPartitionInfo(
+        device_number=1, name="REZ OUVERTURES", type_code=0, object_assignment=None
+    )
+    sent = [call.args[0].msg_data for call in mock_queue.add_message.await_args_list]
+    assert sent == [bytearray([0x10, 0x01]), bytearray([0x00, 0x01])]
+
+
+@pytest.mark.asyncio
+async def test_read_partition_info_keeps_plain_selector_once_needed(satel, mock_queue):
+    mock_queue.add_message.side_effect = [
+        _make_result_message(SatelResultCode.OTHER_ERROR),
+        _legacy_partition_message(1, b"REZ OUVERTURES  "),
+        _legacy_partition_message(2, b"ETAGE OUVERTURES"),
+    ]
+
+    await satel.read_partition_info(1)
+    result = await satel.read_partition_info(2)
+
+    assert result is not None
+    assert result.name == "ETAGE OUVERTURES"
+    assert mock_queue.add_message.await_args.args[0].msg_data == bytearray([0x00, 0x02])
+    assert mock_queue.add_message.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_read_partition_info_does_not_fall_back_once_object_assignment_read(
+    satel, mock_queue
+):
+    mock_queue.add_message.side_effect = [
+        _typed_message(
+            SatelReadCommand.READ_DEVICE_NAME,
+            bytearray([0x10, 0x01, 0x03])
+            + bytearray(b"Ground Floor    ")
+            + bytearray([0x02]),
+        ),
+        _make_result_message(SatelResultCode.OTHER_ERROR),
+    ]
+
+    await satel.read_partition_info(1)
+    with pytest.raises(SatelCommandRejectedError):
+        await satel.read_partition_info(8)
+
+    assert mock_queue.add_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_read_partition_info_rejects_unused_partition_with_both_selectors(
+    satel, mock_queue
+):
+    mock_queue.add_message.side_effect = [
+        _make_result_message(SatelResultCode.OTHER_ERROR),
+        _make_result_message(SatelResultCode.OTHER_ERROR),
+    ]
+
+    with pytest.raises(SatelCommandRejectedError):
+        await satel.read_partition_info(8)
+
+
+@pytest.mark.asyncio
+async def test_read_partition_info_does_not_fall_back_on_other_rejections(
+    satel, mock_queue
+):
+    mock_queue.add_message.return_value = _make_result_message(
+        SatelResultCode.NO_ACCESS
+    )
+
+    with pytest.raises(SatelCommandRejectedError):
+        await satel.read_partition_info(1)
+
+    mock_queue.add_message.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_read_partition_info_returns_none_without_response(satel, mock_queue):
     mock_queue.add_message.return_value = None

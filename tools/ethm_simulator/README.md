@@ -17,7 +17,8 @@ Based on the official Satel protocol description (INT-RS v1.14 / INT-RS Plus v2.
   32-byte zone/output masks), `0x7E` (panel version).
 - **`0x7F` + 12/14 bytes, monitoring (autonomous) mode**: answered with `0xEF 00`, then the module sends the
   full state of every selected command and afterwards sends each of them again whenever it changes.
-  `0x7F` with any other length is answered with a zero-filled `0x7F` frame.
+  `0x7F` with any other length (list of new data) is answered with a `0x7F` frame flagging the commands
+  whose state changed since they were last read.
 - **`0x80..0x89` control commands**: answered with an `0xEF` result (`FF` = accepted, or a configurable
   rejection code). `0x88`/`0x89` switch outputs, `0x80..0x83` arm, `0x84` disarms and clears the alarm.
 - **Unknown commands**: no answer, as the description requires.
@@ -45,6 +46,7 @@ ETHM-1 Plus specific behaviour that is **not** in the protocol document:
 | `mask_bytes` | 16 or 32 bytes in `0x00` and `0x17` |
 | `deaf_outputs` | outputs that accept `0x88`/`0x89` (`0xEF FF`) but never change |
 | `output_delay_s` | delay between the `0xEF` result and the output change (and its `0x17` report) |
+| `no_monitoring_mode` | `0x7F` + 12/14 bytes is not answered, as an ETHM-1 on INTEGRA v1.10 does; states can only be polled |
 
 State changes from the "panel" side: `zone_violation(n, on)`, `output(n, on)`, `arming(n, on)`,
 `alarm(n, on)`; `await disconnect()` drops the client; `send_raw(cmd, data)` sends an arbitrary frame.

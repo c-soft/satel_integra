@@ -43,6 +43,8 @@ class SatelReadCommand(SatelBaseCommand):
     MODULE_VERSION = 0x7C
     ZONE_TEMPERATURE = 0x7D
     INTEGRA_VERSION = 0x7E
+    # 0x7F without data: list of new data, one bit per command whose state changed.
+    NEW_DATA = 0x7F
     READ_EVENT = 0x8C
     READ_EVENT_TEXT = 0x8F
     READ_DEVICE_NAME = 0xEE

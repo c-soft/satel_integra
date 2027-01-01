@@ -20,6 +20,7 @@ from satel_integra.connection import SatelConnection
 from satel_integra.const import (
     KEEPALIVE_INTERVAL,
     MONITORING_REFRESH_INTERVAL,
+    POLLING_INTERVAL,
 )
 from satel_integra.exceptions import (
     SatelCommandRejectedError,
@@ -45,6 +46,7 @@ from satel_integra.messages import (
     encode_user_code,
 )
 from satel_integra.models import (
+    SatelBitmaskData,
     SatelCommandResult,
     SatelCommunicationModuleInfo,
     SatelEvent,
@@ -97,6 +99,30 @@ EVENT_TRIGGER_DELAY = 2.0
 # Events read in one check; each read is queued on its own, so control commands
 # wait behind at most one event read.
 MAX_NEW_EVENTS_PER_CYCLE = 20
+
+# Commands whose state is followed, in monitoring mode or by polling.
+MONITORED_COMMANDS: tuple[SatelReadCommand, ...] = (
+    SatelReadCommand.ZONES_VIOLATED,
+    SatelReadCommand.ZONES_TAMPER,
+    SatelReadCommand.ZONES_BYPASS,
+    SatelReadCommand.ZONES_ALARM,
+    SatelReadCommand.ZONES_ALARM_MEMORY,
+    SatelReadCommand.ZONES_TAMPER_ALARM,
+    SatelReadCommand.ZONES_TAMPER_ALARM_MEMORY,
+    SatelReadCommand.PARTITIONS_ARMED_MODE0,
+    SatelReadCommand.PARTITIONS_ARMED_MODE1,
+    SatelReadCommand.PARTITIONS_ARMED_MODE2,
+    SatelReadCommand.PARTITIONS_ARMED_MODE3,
+    SatelReadCommand.PARTITIONS_ARMED_SUPPRESSED,
+    SatelReadCommand.PARTITIONS_ENTRY_TIME,
+    SatelReadCommand.PARTITIONS_EXIT_COUNTDOWN_OVER_10,
+    SatelReadCommand.PARTITIONS_EXIT_COUNTDOWN_UNDER_10,
+    SatelReadCommand.PARTITIONS_ALARM,
+    SatelReadCommand.PARTITIONS_FIRE_ALARM,
+    SatelReadCommand.OUTPUTS_STATE,
+    SatelReadCommand.RTC_AND_STATUS,
+    SatelReadCommand.TROUBLES_PART_1,
+)
 
 
 def _validate_user_code(code: str) -> None:
@@ -170,6 +196,12 @@ class AsyncSatel:
         self._alarm_status_callback: Callable[[], None] | None = None
         # Connection generation on which monitoring was acknowledged (-1 = none).
         self._monitoring_generation = -1
+        # Whether the module acknowledged monitoring mode (None = not known yet).
+        self._monitoring_mode_supported: bool | None = None
+        # Connection generation whose states are polled (-1 = none).
+        self._polling_generation = -1
+        self._poll_pending: set[SatelReadCommand] = set()
+        self._poll_unanswered: set[SatelReadCommand] = set()
         self._zone_changed_callback: Callable[[dict[int, int]], None] | None = None
         self._output_changed_callback: Callable[[dict[int, int]], None] | None = None
 
@@ -191,34 +223,49 @@ class AsyncSatel:
         )
 
     async def start_monitoring(self) -> None:
-        """Start monitoring, raising if no successful acknowledgement is received."""
+        """Start monitoring, raising if no successful acknowledgement is received.
 
-        monitored_commands = [
-            SatelReadCommand.ZONES_VIOLATED,
-            SatelReadCommand.ZONES_TAMPER,
-            SatelReadCommand.ZONES_BYPASS,
-            SatelReadCommand.ZONES_ALARM,
-            SatelReadCommand.ZONES_ALARM_MEMORY,
-            SatelReadCommand.ZONES_TAMPER_ALARM,
-            SatelReadCommand.ZONES_TAMPER_ALARM_MEMORY,
-            SatelReadCommand.PARTITIONS_ARMED_MODE0,
-            SatelReadCommand.PARTITIONS_ARMED_MODE1,
-            SatelReadCommand.PARTITIONS_ARMED_MODE2,
-            SatelReadCommand.PARTITIONS_ARMED_MODE3,
-            SatelReadCommand.PARTITIONS_ARMED_SUPPRESSED,
-            SatelReadCommand.PARTITIONS_ENTRY_TIME,
-            SatelReadCommand.PARTITIONS_EXIT_COUNTDOWN_OVER_10,
-            SatelReadCommand.PARTITIONS_EXIT_COUNTDOWN_UNDER_10,
-            SatelReadCommand.PARTITIONS_ALARM,
-            SatelReadCommand.PARTITIONS_FIRE_ALARM,
-            SatelReadCommand.OUTPUTS_STATE,
-            SatelReadCommand.RTC_AND_STATUS,
-            SatelReadCommand.TROUBLES_PART_1,
-        ]
+        Monitoring mode (0x7F with a command mask) is tried first. A module that
+        never acknowledged it, such as the original ETHM-1 on older INTEGRA
+        firmware which does not answer at all, is polled instead: if it answers
+        a 0x7F new data request, the changed states are read every
+        POLLING_INTERVAL. Once monitoring mode was acknowledged, a failure is
+        raised as before, so a module that supports it is never polled.
 
+        Called again on a connection that is already polled, every monitored
+        state is read again, as the module re-sends them in monitoring mode.
+        """
         generation = self._connection.generation
+        if self._polling_generation == generation:
+            self._poll_pending.update(set(MONITORED_COMMANDS) - self._poll_unanswered)
+            return
+
+        if self._monitoring_mode_supported is not False:
+            try:
+                await self._start_monitoring_mode(generation)
+            except SatelMonitoringStartError:
+                if (
+                    self._monitoring_mode_supported
+                    or not await self._new_data_answered()
+                ):
+                    raise
+                self._monitoring_mode_supported = False
+                _LOGGER.info(
+                    "Panel did not acknowledge monitoring mode; polling its states "
+                    "with 0x7F new data requests instead"
+                )
+            else:
+                self._monitoring_mode_supported = True
+                return
+        elif not await self._new_data_answered():
+            raise SatelMonitoringStartError("No response to new data request")
+
+        await self._start_polling(generation)
+
+    async def _start_monitoring_mode(self, generation: int) -> None:
+        """Enable monitoring mode, raising if no successful acknowledgement is received."""
         monitored_commands_bitmask = encode_bitmask_le(
-            [cmd.value + 1 for cmd in monitored_commands], 12
+            [cmd.value + 1 for cmd in MONITORED_COMMANDS], 12
         )
 
         msg = SatelWriteMessage(
@@ -236,13 +283,94 @@ class AsyncSatel:
         if monitoring_result is None:
             raise SatelMonitoringStartError("No response to monitoring request")
 
+        await self._set_monitoring_generation(generation)
+        _LOGGER.debug("Monitoring started")
+
+    async def _set_monitoring_generation(self, generation: int) -> None:
+        """Mark state updates as flowing on the given connection."""
         was_ready = self.monitoring_ready
         self._monitoring_generation = generation
         if not was_ready and self.monitoring_ready:
             # Let consumers update availability now that data is flowing.
             await self._connection.notify_state_changed()
 
-        _LOGGER.debug("Monitoring started")
+    async def _read_new_data(self) -> frozenset[SatelReadCommand] | None:
+        """Request the list of new data; return the changed monitored commands.
+
+        Returns None if the panel did not answer.
+        """
+        response = await self._send_data_and_wait(
+            SatelWriteMessage(SatelReadCommand.NEW_DATA), SatelBitmaskData
+        )
+        if response is None:
+            return None
+        # Bit n (counted from 1) flags new data for command n - 1.
+        return frozenset(
+            cmd for cmd in MONITORED_COMMANDS if cmd.value + 1 in response.active
+        )
+
+    async def _new_data_answered(self) -> bool:
+        """Return whether the panel answers a 0x7F new data request."""
+        try:
+            return await self._read_new_data() is not None
+        except (SatelCommandRejectedError, SatelUnexpectedResponseError):
+            return False
+
+    async def _start_polling(self, generation: int) -> None:
+        """Poll the monitored states on the given connection."""
+        self._polling_generation = generation
+        # Read every state once; a command the panel does not answer is not
+        # requested again on this connection.
+        self._poll_pending = set(MONITORED_COMMANDS)
+        self._poll_unanswered = set()
+        self._start_task(self._polling_loop(generation))
+        await self._set_monitoring_generation(generation)
+        _LOGGER.debug("Polling started")
+
+    async def _polling_loop(self, generation: int) -> None:
+        """Read the changed states until the connection is lost or replaced."""
+        try:
+            while self.connected and self._connection.generation == generation:
+                if not self._poll_pending:
+                    changed = await self._read_new_data()
+                    if changed is None:
+                        # As with keepalive: a request without an answer on an
+                        # open connection means the link is gone.
+                        if self.connected and self._connection.generation == generation:
+                            _LOGGER.debug(
+                                "No answer to new data request; marking connection as lost"
+                            )
+                            await self._connection.disconnect()
+                        return
+                    self._poll_pending.update(changed - self._poll_unanswered)
+
+                while self._poll_pending:
+                    cmd = min(self._poll_pending)
+                    self._poll_pending.discard(cmd)
+                    # The reading loop dispatches the answer to the state handlers.
+                    response = await self._send_data_and_wait(SatelWriteMessage(cmd))
+                    if not self.connected or self._connection.generation != generation:
+                        return
+                    if response is None or response.cmd is not cmd:
+                        _LOGGER.warning(
+                            "Panel did not answer %s; it is not polled on this connection",
+                            cmd,
+                        )
+                        self._poll_unanswered.add(cmd)
+
+                await asyncio.sleep(POLLING_INTERVAL)
+        except SatelConnectionStoppedError:
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Error in polling loop")
+        finally:
+            if self._polling_generation == generation:
+                self._polling_generation = -1
+            if self._monitoring_generation == generation:
+                # Updates stopped: let the reconnection loop restart them.
+                self._monitoring_generation = -1
 
     def _notify_zone_changed(self) -> None:
         """Notify the legacy zone callback from current state."""

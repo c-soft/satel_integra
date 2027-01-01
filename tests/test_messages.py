@@ -55,6 +55,20 @@ def _invalid_payload_for_lengths(
 
 
 @pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b"\x01", id="missing-checksum"),
+        pytest.param(b"\x14\x7a", id="checksum-without-command"),
+        pytest.param(b"\x01\xfe\xf0", id="too-short-after-unescaping"),
+    ],
+)
+def test_decode_frame_rejects_short_body(body: bytes) -> None:
+    with pytest.raises(ValueError, match="Frame too short"):
+        SatelReadMessage.decode_frame(bytes(FRAME_START) + body + bytes(FRAME_END))
+
+
+@pytest.mark.parametrize(
     "payload,data_type,expected_data",
     [
         (

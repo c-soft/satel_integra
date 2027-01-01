@@ -1666,6 +1666,67 @@ async def test_start_initializes_panel_state_before_monitoring(satel):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("enable_monitoring", [True, False])
+async def test_start_caches_communication_module_info(
+    satel, mock_queue, enable_monitoring
+):
+    response = _typed_message(
+        SatelReadCommand.MODULE_VERSION, bytearray(b"12320120527\x05")
+    )
+    satel._start_task = MagicMock(side_effect=lambda coro: coro.close())
+    # Module discovery must still run when panel information is unavailable.
+    mock_queue.add_message.side_effect = [None, response]
+
+    async def assert_initialized():
+        assert satel.state.communication_module_info == response.data
+
+    satel.start_monitoring = AsyncMock(side_effect=assert_initialized)
+
+    await satel.start(enable_monitoring=enable_monitoring)
+
+    assert satel.state.communication_module_info == response.data
+    assert [call.args[0].cmd for call in mock_queue.add_message.await_args_list] == [
+        SatelReadCommand.INTEGRA_VERSION,
+        SatelReadCommand.MODULE_VERSION,
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "level", "message"),
+    [
+        (None, logging.DEBUG, "returned no response"),
+        (_make_result_message(SatelResultCode.OTHER_ERROR), logging.WARNING, "failed:"),
+        (
+            SatelReadMessage(SatelReadCommand.MODULE_VERSION, bytearray()),
+            logging.WARNING,
+            "failed:",
+        ),
+    ],
+    ids=["no-response", "rejected", "unexpected-response"],
+)
+async def test_start_monitoring_continues_when_module_discovery_fails(
+    satel, mock_queue, caplog, response, level, message
+):
+    satel._start_task = MagicMock(side_effect=lambda coro: coro.close())
+    satel.read_panel_info = AsyncMock(return_value=_panel_info(0))
+    mock_queue.add_message.return_value = response
+    satel.start_monitoring = AsyncMock()
+
+    with caplog.at_level(logging.DEBUG):
+        await satel.start()
+
+    satel.start_monitoring.assert_awaited_once()
+    assert satel.state.communication_module_info is None
+    prefix = f"Communication module information discovery {message}"
+    assert [
+        record.levelno
+        for record in caplog.records
+        if record.getMessage().startswith(prefix)
+    ] == [level]
+
+
+@pytest.mark.asyncio
 async def test_start_monitoring_continues_when_panel_discovery_fails(satel):
     satel._start_task = MagicMock(side_effect=lambda coro: coro.close())
     satel.read_panel_info = AsyncMock(

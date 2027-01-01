@@ -292,6 +292,8 @@ class AsyncSatel:
 
         try:
             await self._initialize_panel_state()
+            await self._initialize_communication_module_state()
+
             if enable_monitoring:
                 await self.start_monitoring()
         except (Exception, asyncio.CancelledError):
@@ -316,6 +318,24 @@ class AsyncSatel:
             return
 
         self._state.configure_for_panel(panel_info)
+
+    async def _initialize_communication_module_state(self) -> None:
+        """Discover and cache communication module information."""
+        try:
+            module_info = await self.read_communication_module_info()
+        except (SatelCommandRejectedError, SatelUnexpectedResponseError) as err:
+            _LOGGER.warning(
+                "Communication module information discovery failed: %s", err
+            )
+            return
+
+        if module_info is None:
+            _LOGGER.debug(
+                "Communication module information discovery returned no response"
+            )
+            return
+
+        self._state.communication_module_info = module_info
 
     def _start_task(self, coro: Awaitable[object]) -> asyncio.Task[object]:
         """Create and track a background task."""
